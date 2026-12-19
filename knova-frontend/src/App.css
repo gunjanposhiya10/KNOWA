@@ -1,0 +1,482 @@
+@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;700;800&family=Figtree:wght@400;500;600;700&display=swap');
+
+:root {
+  --bg: #06202B;            /* dark deep ocean */
+  --bg-card: #0D3142;       /* cards */
+  --bg-input: #0A2835;
+  --ocean: #164E63;         /* Deep Ocean */
+  --seafoam: #83C5BE;       /* Seafoam */
+  --ivory: #F8F5EF;         /* Soft Ivory (main text) */
+  --muted: #A9C2C8;         /* secondary text */
+  --border: rgba(131, 197, 190, 0.22);
+  color-scheme: dark;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  min-height: 100vh;
+}
+
+/* Reset Vite template styles on #root */
+#root {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  border: none;
+  text-align: left;
+  display: block;
+  background: transparent;
+}
+
+/* DARK OCEAN BACKGROUND */
+body {
+  font-family: 'Figtree', sans-serif;
+  font-size: 17px;
+  color: var(--ivory);
+  background-color: var(--bg);
+  background-image:
+          radial-gradient(circle at 12% 10%, rgba(131, 197, 190, 0.20), transparent 45%),
+          radial-gradient(circle at 90% 45%, rgba(22, 78, 99, 0.65), transparent 50%),
+          linear-gradient(180deg, #082833 0%, #06202B 55%, #04161E 100%);
+  background-attachment: fixed;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  color: var(--ivory);
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+/* ONE-SCREEN LAYOUT */
+.app-container {
+  height: 100vh;
+  height: 100dvh;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  background: transparent;
+}
+
+/* NAVIGATION */
+
+.navbar {
+  flex-shrink: 0;
+  height: 76px;
+  padding: 0 8%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: rgba(6, 32, 43, 0.75);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
+}
+
+.logo,
+.auth-logo {
+  font-family: 'Bricolage Grotesque', sans-serif;
+  font-size: 34px;
+  font-weight: 800;
+  color: var(--ivory);
+  letter-spacing: -1.5px;
+}
+
+.logo span,
+.auth-logo span {
+  color: var(--seafoam);
+}
+
+.nav-buttons {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.login-nav,
+.signup-nav {
+  border: none;
+  font-size: 17px;
+  font-weight: 700;
+  padding: 11px 22px;
+  border-radius: 10px;
+}
+
+.login-nav {
+  background: transparent;
+  color: var(--ivory);
+}
+
+.login-nav:hover {
+  background: rgba(131, 197, 190, 0.15);
+}
+
+.signup-nav {
+  background: var(--seafoam);
+  color: var(--bg);
+  padding: 12px 24px;
+}
+
+.signup-nav:hover {
+  background: var(--ivory);
+}
+
+/* HOMEPAGE (fits in one screen) */
+
+.home-content {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 2vh 25px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+}
+
+.hero-text {
+  width: 100%;
+}
+
+.hero-label {
+  display: inline-block;
+  background: rgba(131, 197, 190, 0.12);
+  color: var(--seafoam);
+  border: 1px solid var(--border);
+  padding: 9px 20px;
+  border-radius: 30px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+}
+
+.hero-text h2 {
+  font-family: 'Bricolage Grotesque', sans-serif;
+  font-size: clamp(34px, 7.2vh, 64px);
+  line-height: 1.1;
+  font-weight: 800;
+  color: var(--ivory);
+  max-width: 860px;
+  margin: 2.2vh auto 1.8vh;
+  letter-spacing: -2px;
+}
+
+.hero-text h2 span {
+  display: block;
+  color: var(--seafoam);
+}
+
+.hero-text > p {
+  max-width: 680px;
+  margin: auto;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1.6;
+}
+
+/* UPLOAD CARD */
+
+.upload-card {
+  width: 100%;
+  max-width: 720px;
+  margin: 3.5vh auto 0;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 22px;
+  padding: 3.4vh 30px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+}
+
+.upload-icon {
+  width: 58px;
+  height: 58px;
+  margin: 0 auto 1.6vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--seafoam);
+  color: var(--bg);
+  border-radius: 16px;
+  font-size: 34px;
+  font-weight: 600;
+}
+
+.upload-card h3 {
+  font-family: 'Bricolage Grotesque', sans-serif;
+  font-size: 27px;
+  color: var(--ivory);
+  margin-bottom: 8px;
+}
+
+.upload-card > p {
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1.6;
+}
+
+.upload-button {
+  display: block;
+  margin: 2.4vh auto 1.6vh;
+  background: var(--seafoam);
+  color: var(--bg);
+  border: none;
+  padding: 14px 44px;
+  border-radius: 10px;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.upload-button:hover {
+  background: var(--ivory);
+}
+
+.file-info {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+/* FEATURES */
+
+.features {
+  display: flex;
+  justify-content: center;
+  gap: 56px;
+  margin-top: 3.5vh;
+  flex-wrap: wrap;
+}
+
+.features div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.features span {
+  color: var(--seafoam);
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.features p {
+  color: var(--ivory);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+/* AUTHENTICATION PAGES */
+
+.auth-page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  position: relative;
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 460px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  padding: 34px;
+  border-radius: 20px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+}
+
+.auth-logo {
+  text-align: center;
+}
+
+.auth-tagline {
+  color: var(--muted);
+  text-align: center;
+  margin: 8px 0 26px;
+  font-size: 16px;
+}
+
+.back-button {
+  position: absolute;
+  top: 20px;
+  left: 8%;
+  background: transparent;
+  border: none;
+  color: var(--seafoam);
+  font-weight: 600;
+  font-size: 16px;
+}
+
+.auth-container h2 {
+  color: var(--ivory);
+  font-family: 'Bricolage Grotesque', sans-serif;
+  font-size: 25px;
+  margin-bottom: 18px;
+}
+
+.auth-container form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.auth-container input {
+  width: 100%;
+  padding: 15px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  outline: none;
+  font-family: inherit;
+  font-size: 16px;
+  background: var(--bg-input);
+  color: var(--ivory);
+}
+
+.auth-container input::placeholder {
+  color: #7C9AA3;
+}
+
+.auth-container input:focus {
+  border-color: var(--seafoam);
+}
+
+.auth-container form button {
+  background: var(--seafoam);
+  color: var(--bg);
+  border: none;
+  padding: 15px;
+  border-radius: 10px;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.auth-container form button:hover {
+  background: var(--ivory);
+}
+
+.auth-container > p {
+  color: var(--muted);
+  font-size: 16px;
+  margin-top: 15px;
+}
+
+.switch-text {
+  text-align: center;
+  color: var(--muted);
+  font-size: 16px;
+  margin-top: 20px;
+}
+
+.switch-text button {
+  color: var(--seafoam);
+  border: none;
+  background: transparent;
+  font-weight: 700;
+  font-size: 16px;
+}
+
+/* SHORT SCREENS (laptops, zoomed browsers) */
+
+@media (max-height: 760px) {
+  .navbar {
+    height: 64px;
+  }
+
+  .hero-text > p {
+    font-size: 16px;
+  }
+
+  .upload-card > p {
+    display: none;
+  }
+
+  .upload-icon {
+    width: 48px;
+    height: 48px;
+    font-size: 28px;
+  }
+
+  .upload-card h3 {
+    font-size: 24px;
+  }
+
+  .features {
+    margin-top: 2.5vh;
+  }
+}
+
+/* MOBILE */
+
+@media (max-width: 600px) {
+  .app-container {
+    height: auto;
+    min-height: 100vh;
+  }
+
+  .navbar {
+    padding: 0 20px;
+    height: 70px;
+  }
+
+  .logo {
+    font-size: 28px;
+  }
+
+  .login-nav,
+  .signup-nav {
+    font-size: 16px;
+    padding: 10px 16px;
+  }
+
+  .home-content {
+    padding: 36px 20px;
+  }
+
+  .hero-text h2 {
+    font-size: 38px;
+  }
+
+  .hero-text > p {
+    font-size: 16px;
+  }
+
+  .upload-card {
+    padding: 28px 20px;
+  }
+
+  .upload-card > p {
+    display: block;
+  }
+
+  .features {
+    gap: 16px;
+    flex-direction: column;
+    align-items: center;
+    margin-top: 32px;
+  }
+
+  .auth-card {
+    padding: 28px 22px;
+  }
+
+  .back-button {
+    left: 20px;
+    top: 14px;
+  }
+}
