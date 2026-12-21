@@ -1,0 +1,10 @@
+1	This movie is very good.
+0	This movie is very bad.
+1	I love this film.
+0	I hate this film.
+1	The food is delicious.
+0	The food is terrible.
+1	I am very happy.
+0	I am very sad.
+1	This product is excellent.
+0	This product is useless.

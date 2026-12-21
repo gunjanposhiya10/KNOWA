@@ -1,8 +1,6 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import axios from "axios";
-import mammoth from "mammoth/mammoth.browser";
-import DOMPurify from "dompurify";
 import "./Dashboard.css";
 
 const API_URL = "http://127.0.0.1:8000";
@@ -39,6 +37,22 @@ function Dashboard({ onLogout }) {
         }
     });
 
+    // Get the correct original filename
+    const getDocumentName = (doc) => {
+        return (
+            doc?.original_filename ||
+            doc?.filename ||
+            doc?.title ||
+            "document"
+        );
+    };
+
+    // Get file extension
+    const getDocumentExtension = (doc) => {
+        const filename = getDocumentName(doc);
+        return filename.split(".").pop().toLowerCase();
+    };
+
     const getErrorMessage = (err) => {
         return (
             err.response?.data?.detail ||
@@ -48,20 +62,21 @@ function Dashboard({ onLogout }) {
         );
     };
 
-    // Fetch user profile
     const fetchUser = async () => {
         try {
             const response = await api.get("/users/me");
 
-            const user = response.data;
+            const data = response.data;
+            const user = data.user || data;
 
             setUserName(
+                user.full_name ||
                 user.name ||
                 user.username ||
-                user.full_name ||
                 user.email?.split("@")[0] ||
                 "User"
             );
+
         } catch (err) {
             console.error("Profile error:", err);
         }
@@ -71,7 +86,6 @@ function Dashboard({ onLogout }) {
     const fetchDocuments = async () => {
         try {
             const response = await api.get("/documents");
-
             const data = response.data;
 
             setDocuments(
@@ -79,6 +93,7 @@ function Dashboard({ onLogout }) {
                     ? data
                     : data.documents || []
             );
+
         } catch (err) {
             setError(getErrorMessage(err));
         } finally {
@@ -134,7 +149,10 @@ function Dashboard({ onLogout }) {
 
         try {
             for (const file of files) {
-                const extension = file.name.split(".").pop().toLowerCase();
+                const extension = file.name
+                    .split(".")
+                    .pop()
+                    .toLowerCase();
 
                 if (!allowedExtensions.includes(extension)) {
                     throw new Error(
@@ -157,6 +175,7 @@ function Dashboard({ onLogout }) {
 
             setMessage("Document uploaded successfully!");
             await fetchDocuments();
+
         } catch (err) {
             setError(getErrorMessage(err));
         } finally {
@@ -184,13 +203,16 @@ function Dashboard({ onLogout }) {
             const link = document.createElement("a");
 
             link.href = blobUrl;
-            link.download = doc.filename || doc.title || "document";
+            link.download = getDocumentName(doc);
 
             document.body.appendChild(link);
             link.click();
             link.remove();
 
-            URL.revokeObjectURL(blobUrl);
+            setTimeout(() => {
+                URL.revokeObjectURL(blobUrl);
+            }, 1000);
+
         } catch (err) {
             setError("Unable to download document.");
         }
@@ -201,7 +223,7 @@ function Dashboard({ onLogout }) {
         setActiveMenuDocumentId(null);
 
         const confirmed = window.confirm(
-            `Are you sure you want to delete "${doc.filename || doc.title}"?`
+            `Are you sure you want to delete "${getDocumentName(doc)}"?`
         );
 
         if (!confirmed) return;
@@ -219,6 +241,7 @@ function Dashboard({ onLogout }) {
 
             setMessage("Document deleted successfully!");
             setError("");
+
         } catch (err) {
             setError(getErrorMessage(err));
         }
@@ -235,42 +258,71 @@ function Dashboard({ onLogout }) {
         setPreviewLoading(true);
 
         try {
-            const response = await api.get(
-                `/documents/${doc.id}/download`,
-                { responseType: "blob" }
-            );
+            const extension = getDocumentExtension(doc);
 
-            const extension = (
-                doc.filename || doc.title || ""
-            ).split(".").pop().toLowerCase();
+            // PDF, DOC, DOCX, PPT and PPTX use PDF preview
+            if (
+                ["pdf", "doc", "docx", "ppt", "pptx"].includes(extension)
+            ) {
+                const previewResponse = await api.get(
+                    `/documents/${doc.id}/preview`,
+                    { responseType: "blob" }
+                );
 
-            const blob = response.data;
+                const pdfBlob = new Blob(
+                    [previewResponse.data],
+                    { type: "application/pdf" }
+                );
 
-            if (["pdf", "jpg", "jpeg", "png"].includes(extension)) {
-                const url = URL.createObjectURL(blob);
-                setPreviewUrl(url);
-            } else if (extension === "docx") {
-                const arrayBuffer = await blob.arrayBuffer();
+                setPreviewUrl(URL.createObjectURL(pdfBlob));
 
-                const result = await mammoth.convertToHtml({
-                    arrayBuffer
-                });
+            } else if (
+                ["jpg", "jpeg", "png"].includes(extension)
+            ) {
+                const response = await api.get(
+                    `/documents/${doc.id}/download`,
+                    { responseType: "blob" }
+                );
+
+                const imageBlob = new Blob(
+                    [response.data],
+                    { type: response.data.type || "image/*" }
+                );
+
+                setPreviewUrl(URL.createObjectURL(imageBlob));
+
+            } else if (extension === "txt") {
+                const response = await api.get(
+                    `/documents/${doc.id}/download`,
+                    { responseType: "blob" }
+                );
+
+                const text = await response.data.text();
 
                 setPreviewHtml(
-                    DOMPurify.sanitize(result.value)
+                    `<pre>${text.replace(/[&<>"]/g, (char) => ({
+                        "&": "&amp;",
+                        "<": "&lt;",
+                        ">": "&gt;",
+                        '"': "&quot;"
+                    })[char])}</pre>`
                 );
+
             } else {
                 setPreviewError(
                     "Preview is not supported for this file type. You can download the document instead."
                 );
             }
+
         } catch (err) {
+            console.error("Preview error:", err);
             setPreviewError(getErrorMessage(err));
         } finally {
             setPreviewLoading(false);
         }
     };
 
+    // Close preview
     const closePreview = () => {
         if (previewUrl) {
             URL.revokeObjectURL(previewUrl);
@@ -280,33 +332,36 @@ function Dashboard({ onLogout }) {
         setPreviewUrl("");
         setPreviewHtml("");
         setPreviewError("");
+        setPreviewLoading(false);
     };
 
+    // File icon
     const getFileIcon = (filename) => {
-        const extension = (filename || "").split(".").pop().toLowerCase();
+        const extension = (filename || "")
+            .split(".")
+            .pop()
+            .toLowerCase();
 
         if (extension === "pdf") return "PDF";
-        if (["jpg", "jpeg", "png"].includes(extension)) return "IMG";
-        if (["doc", "docx"].includes(extension)) return "DOC";
-        if (["ppt", "pptx"].includes(extension)) return "PPT";
+
+        if (["jpg", "jpeg", "png"].includes(extension)) {
+            return "IMG";
+        }
+
+        if (["doc", "docx"].includes(extension)) {
+            return "DOC";
+        }
+
+        if (["ppt", "pptx"].includes(extension)) {
+            return "PPT";
+        }
+
         if (extension === "txt") return "TXT";
 
         return "FILE";
     };
 
-    const formatFileSize = (size) => {
-        if (!size) return "";
-
-        const bytes = Number(size);
-
-        if (bytes < 1024) return `${bytes} B`;
-        if (bytes < 1024 * 1024) {
-            return `${(bytes / 1024).toFixed(1)} KB`;
-        }
-
-        return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-    };
-
+    // Logout
     const handleLogout = () => {
         localStorage.removeItem("access_token");
 
@@ -358,74 +413,76 @@ function Dashboard({ onLogout }) {
                                     No documents uploaded yet.
                                 </p>
                             ) : (
-                                documents.map((doc) => (
-                                    <div
-                                        className={`sidebar-document-row ${
-                                            previewDocument?.id === doc.id
-                                                ? "active-document"
-                                                : ""
-                                        }`}
-                                        key={doc.id}
-                                    >
-                                        <button
-                                            className="sidebar-document-button"
-                                            onClick={() => handleView(doc)}
-                                            title={doc.filename || doc.title}
+                                documents.map((doc) => {
+                                    const filename = getDocumentName(doc);
+
+                                    return (
+                                        <div
+                                            className={`sidebar-document-row ${
+                                                previewDocument?.id === doc.id
+                                                    ? "active-document"
+                                                    : ""
+                                            }`}
+                                            key={doc.id}
                                         >
-                                            <span className="file-icon">
-                                                {getFileIcon(
-                                                    doc.filename || doc.title
-                                                )}
-                                            </span>
-
-                                            <span className="sidebar-document-name">
-                                                {doc.filename || doc.title}
-                                            </span>
-                                        </button>
-
-                                        <button
-                                            className="sidebar-menu-button"
-                                            onClick={(e) => {
-                                                e.stopPropagation();
-
-                                                setActiveMenuDocumentId(
-                                                    activeMenuDocumentId === doc.id
-                                                        ? null
-                                                        : doc.id
-                                                );
-                                            }}
-                                            title="More options"
-                                        >
-                                            ⋮
-                                        </button>
-
-                                        {activeMenuDocumentId === doc.id && (
-                                            <div
-                                                className="sidebar-document-menu"
-                                                onClick={(e) => e.stopPropagation()}
+                                            <button
+                                                className="sidebar-document-button"
+                                                onClick={() => handleView(doc)}
+                                                title={filename}
                                             >
-                                                <button
-                                                    onClick={() =>
-                                                        handleDownload(doc)
-                                                    }
-                                                >
-                                                    <span>↓</span>
-                                                    Download
-                                                </button>
+                                                <span className="file-icon">
+                                                    {getFileIcon(filename)}
+                                                </span>
 
-                                                <button
-                                                    className="delete-action"
-                                                    onClick={() =>
-                                                        handleDelete(doc)
-                                                    }
+                                                <span className="sidebar-document-name">
+                                                    {filename}
+                                                </span>
+                                            </button>
+
+                                            <button
+                                                className="sidebar-menu-button"
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+
+                                                    setActiveMenuDocumentId(
+                                                        activeMenuDocumentId === doc.id
+                                                            ? null
+                                                            : doc.id
+                                                    );
+                                                }}
+                                                title="More options"
+                                            >
+                                                ⋮
+                                            </button>
+
+                                            {activeMenuDocumentId === doc.id && (
+                                                <div
+                                                    className="sidebar-document-menu"
+                                                    onClick={(e) => e.stopPropagation()}
                                                 >
-                                                    <span>⌫</span>
-                                                    Delete
-                                                </button>
-                                            </div>
-                                        )}
-                                    </div>
-                                ))
+                                                    <button
+                                                        onClick={() =>
+                                                            handleDownload(doc)
+                                                        }
+                                                    >
+                                                        <span>↓</span>
+                                                        Download
+                                                    </button>
+
+                                                    <button
+                                                        className="delete-action"
+                                                        onClick={() =>
+                                                            handleDelete(doc)
+                                                        }
+                                                    >
+                                                        <span>⌫</span>
+                                                        Delete
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </div>
+                                    );
+                                })
                             )}
                         </div>
                     </div>
@@ -476,7 +533,9 @@ function Dashboard({ onLogout }) {
                 <div className="workspace-content">
 
                     <section className="welcome-section">
-                        <p className="welcome-label">YOUR PERSONAL AI WORKSPACE</p>
+                        <p className="welcome-label">
+                            YOUR PERSONAL AI WORKSPACE
+                        </p>
 
                         <h1>
                             Welcome back, {userName}.
@@ -550,14 +609,12 @@ function Dashboard({ onLogout }) {
                             <div className="preview-title">
                                 <span className="file-icon">
                                     {getFileIcon(
-                                        previewDocument.filename ||
-                                        previewDocument.title
+                                        getDocumentName(previewDocument)
                                     )}
                                 </span>
 
                                 <strong>
-                                    {previewDocument.filename ||
-                                        previewDocument.title}
+                                    {getDocumentName(previewDocument)}
                                 </strong>
                             </div>
 
@@ -592,8 +649,7 @@ function Dashboard({ onLogout }) {
                                 </div>
                             ) : previewUrl ? (
                                 ["jpg", "jpeg", "png"].includes(
-                                    (previewDocument.filename || "")
-                                        .split(".").pop().toLowerCase()
+                                    getDocumentExtension(previewDocument)
                                 ) ? (
                                     <img
                                         src={previewUrl}
@@ -603,7 +659,7 @@ function Dashboard({ onLogout }) {
                                 ) : (
                                     <iframe
                                         src={previewUrl}
-                                        title="PDF Preview"
+                                        title="Document Preview"
                                         className="pdf-preview"
                                     />
                                 )

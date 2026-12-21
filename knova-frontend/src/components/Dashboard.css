@@ -710,3 +710,129 @@ button {
         padding: 20px;
     }
 }
+
+
+/* =================================
+   INCREASE OVERALL FONT SIZE
+================================= */
+
+.dashboard-container {
+    font-size: 16px;
+}
+
+/* Sidebar */
+.sidebar {
+    font-size: 15px;
+}
+
+.logo span {
+    font-size: 25px;
+}
+
+.new-chat-button {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.sidebar-heading {
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.sidebar-document-name {
+    font-size: 15px;
+}
+
+.file-icon {
+    font-size: 11px;
+}
+
+.sidebar-menu-button {
+    font-size: 20px;
+}
+
+.sidebar-document-menu button {
+    font-size: 14px;
+}
+
+/* User profile */
+.profile-details strong {
+    font-size: 15px;
+}
+
+.profile-details span {
+    font-size: 13px;
+}
+
+.logout-button {
+    font-size: 14px;
+}
+
+/* Top navigation */
+.topbar-title {
+    font-size: 16px;
+    font-weight: 700;
+}
+
+.topbar-right {
+    font-size: 13px;
+}
+
+/* Welcome section */
+.welcome-label {
+    font-size: 13px;
+}
+
+.welcome-section h1 {
+    font-size: clamp(38px, 4vw, 52px);
+}
+
+.welcome-description {
+    font-size: 17px;
+}
+
+/* Upload section */
+.upload-section h2 {
+    font-size: 25px;
+}
+
+.upload-section p {
+    font-size: 16px;
+}
+
+.upload-button {
+    font-size: 16px;
+    font-weight: 600;
+}
+
+.upload-note {
+    font-size: 13px;
+}
+
+/* Messages and footer */
+.success-message,
+.error-message {
+    font-size: 15px;
+}
+
+.dashboard-footer {
+    font-size: 14px;
+}
+
+/* Document preview */
+.preview-title strong {
+    font-size: 16px;
+}
+
+.preview-download {
+    font-size: 14px;
+}
+
+.preview-close {
+    font-size: 25px;
+}
+
+.docx-preview {
+    font-size: 16px;
+    line-height: 1.7;
+}

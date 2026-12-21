@@ -1,26 +1,49 @@
 
-# Document upload, listing, download and delete APIs
+# Document upload, listing, download, preview and delete APIs
 
 import uuid
+import mimetypes
+import subprocess
+import tempfile
+import shutil
+
 from pathlib import Path
 
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends
+from fastapi import (
+    APIRouter,
+    UploadFile,
+    File,
+    Form,
+    HTTPException,
+    Depends
+)
+
 from fastapi.responses import FileResponse
 
 from database import get_db_connection
 from security.dependencies import get_current_user
 
+from services.document_extraction import (
+    extract_document_text,
+    detect_document_language
+)
+
+from services.text_cleaning import clean_extracted_text
+
 
 router = APIRouter(
     prefix="/documents",
     tags=["Documents"]
-
-
 )
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 UPLOAD_DIR = BASE_DIR / "uploads"
+
+# Folder for converted PDF previews
+PREVIEW_CACHE_DIR = BASE_DIR / "preview_cache"
+PREVIEW_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
 
 ALLOWED_EXTENSIONS = {
     ".pdf", ".doc", ".docx",
@@ -42,7 +65,8 @@ def upload_document(
     current_user: dict = Depends(get_current_user)
 ):
 
-    extension = Path(file.filename).suffix.lower()
+    original_filename = file.filename or "uploaded_file"
+    extension = Path(original_filename).suffix.lower()
 
     if extension not in ALLOWED_EXTENSIONS:
         raise HTTPException(
@@ -69,14 +93,20 @@ def upload_document(
 
     conn = None
     cursor = None
+    document_saved = False
 
     try:
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+        # Save physical file
         with open(file_path, "wb") as destination:
             destination.write(file_content)
 
+        # Connect to PostgreSQL
         conn = get_db_connection()
         cursor = conn.cursor()
 
+        # Insert document information
         cursor.execute(
             """
             INSERT INTO documents (
@@ -95,7 +125,7 @@ def upload_document(
             (
                 current_user["id"],
                 title,
-                file.filename,
+                original_filename,
                 stored_filename,
                 str(file_path),
                 extension.lstrip("."),
@@ -104,33 +134,113 @@ def upload_document(
         )
 
         document = cursor.fetchone()
+
         conn.commit()
+        document_saved = True
 
-        return {
-            "message": "Document uploaded successfully",
-            "document": {
-                "id": document[0],
-                "title": document[1],
-                "original_filename": document[2],
-                "file_type": document[3],
-                "file_size": document[4],
-                "uploaded_at": document[5]
-            }
-        }
+    except Exception as error:
 
-    except Exception:
         if conn:
             conn.rollback()
 
-        if file_path.exists():
+        if not document_saved and file_path.exists():
             file_path.unlink()
+
+        print("Document upload error:", error)
 
         raise HTTPException(
             status_code=500,
             detail="Document upload failed"
         )
 
+    # ==========================================
+    # 2. DOCUMENT TEXT EXTRACTION
+    # ==========================================
+
+    extracted_text = None
+    cleaned_text = None
+    extraction_status = "pending"
+    error_message = None
+    detected_language = "unknown"
+
+    try:
+
+        # Extract document text
+        extracted_text = extract_document_text(file_path)
+
+        if extracted_text and extracted_text.strip():
+
+            extraction_status = "completed"
+
+            # Detect document language
+            detected_language = detect_document_language(
+                extracted_text
+            )
+
+            # Clean extracted text
+            cleaned_text = clean_extracted_text(
+                extracted_text
+            )
+
+        else:
+            extraction_status = "empty"
+
+    except Exception as error:
+
+        print("Document extraction failed:", error)
+
+        extraction_status = "failed"
+        error_message = str(error)
+        detected_language = "unknown"
+
+    # ==========================================
+    # 3. SAVE EXTRACTION AND CLEANED TEXT
+    # ==========================================
+
+    try:
+
+        cursor.execute(
+            """
+            INSERT INTO document_extractions (
+                document_id,
+                extracted_text,
+                cleaned_text,
+                extraction_status,
+                error_message,
+                detected_language,
+                extracted_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, NOW())
+
+            ON CONFLICT (document_id)
+            DO UPDATE SET
+                extracted_text = EXCLUDED.extracted_text,
+                cleaned_text = EXCLUDED.cleaned_text,
+                extraction_status = EXCLUDED.extraction_status,
+                error_message = EXCLUDED.error_message,
+                detected_language = EXCLUDED.detected_language,
+                extracted_at = NOW()
+            """,
+            (
+                document[0],
+                extracted_text,
+                cleaned_text,
+                extraction_status,
+                error_message,
+                detected_language
+            )
+        )
+
+        conn.commit()
+
+    except Exception as error:
+
+        conn.rollback()
+
+        print("Could not save extraction result:", error)
+
     finally:
+
         if cursor:
             cursor.close()
 
@@ -139,9 +249,23 @@ def upload_document(
 
         file.file.close()
 
+    return {
+        "message": "Document uploaded successfully",
+        "document": {
+            "id": document[0],
+            "title": document[1],
+            "original_filename": document[2],
+            "file_type": document[3],
+            "file_size": document[4],
+            "uploaded_at": document[5],
+            "extraction_status": extraction_status,
+            "detected_language": detected_language
+        }
+    }
+
 
 # ==========================================
-# 2. GET LOGGED-IN USER'S DOCUMENTS
+# 4. GET LOGGED-IN USER'S DOCUMENTS
 # ==========================================
 
 @router.get("")
@@ -155,8 +279,13 @@ def get_my_documents(
     try:
         cursor.execute(
             """
-            SELECT id, title, original_filename,
-                   file_type, file_size, uploaded_at
+            SELECT
+                id,
+                title,
+                original_filename,
+                file_type,
+                file_size,
+                uploaded_at
             FROM documents
             WHERE user_id = %s
             ORDER BY uploaded_at DESC
@@ -187,7 +316,7 @@ def get_my_documents(
 
 
 # ==========================================
-# 3. DOWNLOAD DOCUMENT
+# 5. DOWNLOAD DOCUMENT
 # ==========================================
 
 @router.get("/{document_id}/download")
@@ -217,6 +346,7 @@ def download_document(
                 detail="Document not found"
             )
 
+        original_filename = document[0]
         file_path = Path(document[1])
 
         if not file_path.is_file():
@@ -225,10 +355,15 @@ def download_document(
                 detail="Physical document file not found"
             )
 
+        media_type, _ = mimetypes.guess_type(original_filename)
+
+        if not media_type:
+            media_type = "application/octet-stream"
+
         return FileResponse(
-            path=file_path,
-            filename=document[0],
-            media_type="application/octet-stream"
+            path=str(file_path),
+            filename=original_filename,
+            media_type=media_type
         )
 
     finally:
@@ -237,7 +372,201 @@ def download_document(
 
 
 # ==========================================
-# 4. DELETE DOCUMENT
+# 6. PREVIEW DOCUMENT WITH PDF CACHING
+# ==========================================
+
+@router.get("/{document_id}/preview")
+def preview_document(
+    document_id: int,
+    current_user: dict = Depends(get_current_user)
+):
+
+    conn = get_db_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute(
+            """
+            SELECT original_filename, file_path
+            FROM documents
+            WHERE id = %s AND user_id = %s
+            """,
+            (document_id, current_user["id"])
+        )
+
+        document = cursor.fetchone()
+
+        if document is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Document not found"
+            )
+
+        file_path = Path(document[1])
+
+    finally:
+        cursor.close()
+        conn.close()
+
+    allowed_extensions = [
+        ".pdf", ".doc", ".docx", ".ppt", ".pptx"
+    ]
+
+    extension = file_path.suffix.lower()
+
+    if extension not in allowed_extensions:
+        raise HTTPException(
+            status_code=400,
+            detail="Preview is not supported for this file type."
+        )
+
+    if not file_path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Physical document file not found"
+        )
+
+    # PDF files do not require conversion
+    if extension == ".pdf":
+        return FileResponse(
+            path=str(file_path),
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": "inline; filename=preview.pdf"
+            }
+        )
+
+    # ==========================================
+    # CHECK CACHE
+    # ==========================================
+
+    file_stats = file_path.stat()
+
+    # Cache name changes if original file changes
+    cache_filename = (
+        f"{document_id}_{file_stats.st_mtime_ns}_"
+        f"{file_stats.st_size}.pdf"
+    )
+
+    cached_pdf = PREVIEW_CACHE_DIR / cache_filename
+
+    # Reuse existing cached PDF
+    if cached_pdf.is_file():
+        return FileResponse(
+            path=str(cached_pdf),
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": "inline; filename=preview.pdf"
+            }
+        )
+
+    # ==========================================
+    # FIND LIBREOFFICE
+    # ==========================================
+
+    soffice = shutil.which("soffice")
+
+    if not soffice:
+
+        possible_paths = [
+            Path(r"C:\Program Files\LibreOffice\program\soffice.exe"),
+            Path(r"C:\Program Files (x86)\LibreOffice\program\soffice.exe")
+        ]
+
+        for possible_path in possible_paths:
+
+            if possible_path.is_file():
+                soffice = str(possible_path)
+                break
+
+    if not soffice:
+        raise HTTPException(
+            status_code=500,
+            detail="LibreOffice is not installed or could not be found."
+        )
+
+    # ==========================================
+    # CONVERT AND SAVE PDF IN CACHE
+    # ==========================================
+
+    try:
+
+        with tempfile.TemporaryDirectory(
+            dir=str(BASE_DIR)
+        ) as temp_dir:
+
+            output_dir = Path(temp_dir)
+
+            result = subprocess.run(
+                [
+                    soffice,
+                    "--headless",
+                    "--convert-to",
+                    "pdf",
+                    "--outdir",
+                    str(output_dir),
+                    str(file_path)
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120
+            )
+
+            generated_pdf = output_dir / f"{file_path.stem}.pdf"
+
+            if result.returncode != 0 or not generated_pdf.is_file():
+
+                print("LibreOffice error:", result.stderr)
+
+                raise HTTPException(
+                    status_code=500,
+                    detail="Could not convert document to PDF."
+                )
+
+            # Save converted PDF in cache
+            generated_pdf.replace(cached_pdf)
+
+        # Remove older cache versions of this document
+        for old_cache in PREVIEW_CACHE_DIR.glob(
+            f"{document_id}_*.pdf"
+        ):
+
+            if old_cache != cached_pdf:
+                try:
+                    old_cache.unlink()
+                except OSError:
+                    pass
+
+        return FileResponse(
+            path=str(cached_pdf),
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": "inline; filename=preview.pdf"
+            }
+        )
+
+    except subprocess.TimeoutExpired:
+
+        raise HTTPException(
+            status_code=504,
+            detail="Document conversion timed out."
+        )
+
+    except HTTPException:
+        raise
+
+    except Exception as error:
+
+        print("Document preview error:", error)
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to generate document preview."
+        )
+
+
+# ==========================================
+# 7. DELETE DOCUMENT
 # ==========================================
 
 @router.delete("/{document_id}")
@@ -279,8 +608,19 @@ def delete_document(
 
         conn.commit()
 
+        # Delete original document
         if file_path.is_file():
             file_path.unlink()
+
+        # Delete cached preview PDFs
+        for cached_pdf in PREVIEW_CACHE_DIR.glob(
+            f"{document_id}_*.pdf"
+        ):
+
+            try:
+                cached_pdf.unlink()
+            except OSError as error:
+                print("Could not delete cached preview:", error)
 
         return {
             "message": "Document deleted successfully",
