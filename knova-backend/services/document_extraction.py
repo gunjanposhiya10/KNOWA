@@ -1,5 +1,5 @@
 
-import fitz
+import pymupdf
 import pytesseract
 import io
 import subprocess

@@ -29,6 +29,14 @@ from services.document_extraction import (
 )
 
 from services.text_cleaning import clean_extracted_text
+from services.text_chunking import create_document_chunks
+
+from services.embedding_service import generate_embeddings
+
+from services.vector_store import (
+    store_document_embeddings,
+    delete_document_embeddings
+)
 
 
 router = APIRouter(
@@ -197,6 +205,14 @@ def upload_document(
     # 3. SAVE EXTRACTION AND CLEANED TEXT
     # ==========================================
 
+    extraction_saved = False
+
+    chunks_created = 0
+    chunking_status = "not_started"
+
+    embeddings_stored = 0
+    embedding_status = "not_started"
+
     try:
 
         cursor.execute(
@@ -232,6 +248,7 @@ def upload_document(
         )
 
         conn.commit()
+        extraction_saved = True
 
     except Exception as error:
 
@@ -249,8 +266,137 @@ def upload_document(
 
         file.file.close()
 
+    # ==========================================
+    # 4. AUTOMATIC DOCUMENT CHUNKING
+    # ==========================================
+
+    if (
+        extraction_saved
+        and extraction_status == "completed"
+        and cleaned_text
+    ):
+
+        try:
+            chunks_created = create_document_chunks(
+                document[0]
+            )
+
+            chunking_status = "completed"
+
+            print(
+                "Total chunks created:",
+                chunks_created
+            )
+
+        except Exception as error:
+
+            print("Document chunking failed:", error)
+
+            chunking_status = "failed"
+
+    elif extraction_saved:
+
+        chunking_status = "skipped"
+
+    else:
+
+        chunking_status = "extraction_save_failed"
+
+    # ==========================================
+    # 5. GENERATE AND STORE EMBEDDINGS
+    # ==========================================
+
+    if chunking_status == "completed":
+
+        chunk_conn = None
+        chunk_cursor = None
+
+        try:
+
+            # Fetch chunks from PostgreSQL
+            chunk_conn = get_db_connection()
+            chunk_cursor = chunk_conn.cursor()
+
+            chunk_cursor.execute(
+                """
+                SELECT
+                    chunk_index,
+                    chunk_text,
+                    detected_language
+                FROM document_chunks
+                WHERE document_id = %s
+                ORDER BY chunk_index
+                """,
+                (document[0],)
+            )
+
+            chunk_rows = chunk_cursor.fetchall()
+
+            # Convert database rows into dictionaries
+            chunks = [
+                {
+                    "chunk_index": row[0],
+                    "chunk_text": row[1],
+                    "detected_language": row[2] or "unknown"
+                }
+                for row in chunk_rows
+            ]
+
+            if chunks:
+
+                # Extract chunk text
+                chunk_texts = [
+                    chunk["chunk_text"]
+                    for chunk in chunks
+                ]
+
+                # Generate BGE-M3 embeddings
+                embeddings = generate_embeddings(
+                    chunk_texts
+                )
+
+                # Store vectors in ChromaDB
+                embeddings_stored = store_document_embeddings(
+                    document_id=document[0],
+                    chunks=chunks,
+                    embeddings=embeddings
+                )
+
+                embedding_status = "completed"
+
+                print(
+                    "Total embeddings stored:",
+                    embeddings_stored
+                )
+
+            else:
+
+                embedding_status = "empty"
+
+        except Exception as error:
+
+            print(
+                "Embedding generation/storage failed:",
+                error
+            )
+
+            embedding_status = "failed"
+
+        finally:
+
+            if chunk_cursor:
+                chunk_cursor.close()
+
+            if chunk_conn:
+                chunk_conn.close()
+
+    # ==========================================
+    # 6. UPLOAD RESPONSE
+    # ==========================================
+
     return {
         "message": "Document uploaded successfully",
+
         "document": {
             "id": document[0],
             "title": document[1],
@@ -258,14 +404,21 @@ def upload_document(
             "file_type": document[3],
             "file_size": document[4],
             "uploaded_at": document[5],
+
             "extraction_status": extraction_status,
-            "detected_language": detected_language
+            "detected_language": detected_language,
+
+            "chunks_created": chunks_created,
+            "chunking_status": chunking_status,
+
+            "embeddings_stored": embeddings_stored,
+            "embedding_status": embedding_status
         }
     }
 
 
 # ==========================================
-# 4. GET LOGGED-IN USER'S DOCUMENTS
+# 7. GET LOGGED-IN USER'S DOCUMENTS
 # ==========================================
 
 @router.get("")
@@ -277,6 +430,7 @@ def get_my_documents(
     cursor = conn.cursor()
 
     try:
+
         cursor.execute(
             """
             SELECT
@@ -297,6 +451,7 @@ def get_my_documents(
 
         return {
             "total_documents": len(documents),
+
             "documents": [
                 {
                     "id": doc[0],
@@ -316,7 +471,7 @@ def get_my_documents(
 
 
 # ==========================================
-# 5. DOWNLOAD DOCUMENT
+# 8. DOWNLOAD DOCUMENT
 # ==========================================
 
 @router.get("/{document_id}/download")
@@ -329,6 +484,7 @@ def download_document(
     cursor = conn.cursor()
 
     try:
+
         cursor.execute(
             """
             SELECT original_filename, file_path
@@ -355,7 +511,9 @@ def download_document(
                 detail="Physical document file not found"
             )
 
-        media_type, _ = mimetypes.guess_type(original_filename)
+        media_type, _ = mimetypes.guess_type(
+            original_filename
+        )
 
         if not media_type:
             media_type = "application/octet-stream"
@@ -372,7 +530,7 @@ def download_document(
 
 
 # ==========================================
-# 6. PREVIEW DOCUMENT WITH PDF CACHING
+# 9. PREVIEW DOCUMENT WITH PDF CACHING
 # ==========================================
 
 @router.get("/{document_id}/preview")
@@ -385,6 +543,7 @@ def preview_document(
     cursor = conn.cursor()
 
     try:
+
         cursor.execute(
             """
             SELECT original_filename, file_path
@@ -512,11 +671,19 @@ def preview_document(
                 timeout=120
             )
 
-            generated_pdf = output_dir / f"{file_path.stem}.pdf"
+            generated_pdf = (
+                output_dir / f"{file_path.stem}.pdf"
+            )
 
-            if result.returncode != 0 or not generated_pdf.is_file():
+            if (
+                result.returncode != 0
+                or not generated_pdf.is_file()
+            ):
 
-                print("LibreOffice error:", result.stderr)
+                print(
+                    "LibreOffice error:",
+                    result.stderr
+                )
 
                 raise HTTPException(
                     status_code=500,
@@ -532,8 +699,10 @@ def preview_document(
         ):
 
             if old_cache != cached_pdf:
+
                 try:
                     old_cache.unlink()
+
                 except OSError:
                     pass
 
@@ -566,7 +735,7 @@ def preview_document(
 
 
 # ==========================================
-# 7. DELETE DOCUMENT
+# 10. DELETE DOCUMENT
 # ==========================================
 
 @router.delete("/{document_id}")
@@ -579,6 +748,7 @@ def delete_document(
     cursor = conn.cursor()
 
     try:
+
         cursor.execute(
             """
             SELECT file_path
@@ -608,6 +778,25 @@ def delete_document(
 
         conn.commit()
 
+        # ==========================================
+        # DELETE VECTORS FROM CHROMADB
+        # ==========================================
+
+        vector_cleanup_status = "completed"
+
+        try:
+
+            delete_document_embeddings(document_id)
+
+        except Exception as error:
+
+            vector_cleanup_status = "failed"
+
+            print(
+                "ChromaDB vector deletion failed:",
+                error
+            )
+
         # Delete original document
         if file_path.is_file():
             file_path.unlink()
@@ -619,18 +808,25 @@ def delete_document(
 
             try:
                 cached_pdf.unlink()
+
             except OSError as error:
-                print("Could not delete cached preview:", error)
+                print(
+                    "Could not delete cached preview:",
+                    error
+                )
 
         return {
             "message": "Document deleted successfully",
-            "document_id": document_id
+            "document_id": document_id,
+            "vector_cleanup_status": vector_cleanup_status
         }
 
     except Exception:
+
         conn.rollback()
         raise
 
     finally:
+
         cursor.close()
         conn.close()
