@@ -8,17 +8,10 @@ from pathlib import Path
 # ==========================================
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-
 CHROMA_DB_DIR = BASE_DIR / "chroma_db"
 
+client = chromadb.PersistentClient(path=str(CHROMA_DB_DIR))
 
-# Initialize persistent ChromaDB client
-client = chromadb.PersistentClient(
-    path=str(CHROMA_DB_DIR)
-)
-
-
-# Create or access KNOWA collection
 collection = client.get_or_create_collection(
     name="knowa_documents",
     metadata={"hnsw:space": "cosine"}
@@ -30,9 +23,6 @@ collection = client.get_or_create_collection(
 # ==========================================
 
 def get_collection():
-    """
-    Return the KNOWA ChromaDB collection.
-    """
     return collection
 
 
@@ -42,17 +32,15 @@ def get_collection():
 
 def store_document_embeddings(
     document_id: int,
+    user_id: int,
     chunks: list,
     embeddings: list
 ):
-    """
-    Store document chunks and their embeddings in ChromaDB.
+    if document_id <= 0:
+        raise ValueError("Invalid document ID.")
 
-    Each chunk contains:
-        chunk_index
-        chunk_text
-        detected_language
-    """
+    if user_id <= 0:
+        raise ValueError("Invalid user ID.")
 
     if len(chunks) != len(embeddings):
         raise ValueError(
@@ -75,27 +63,36 @@ def store_document_embeddings(
             "detected_language", "unknown"
         )
 
-        # Unique ID for each document chunk
-        chunk_id = (
-            f"doc_{document_id}_chunk_{chunk_index}"
+        source_type = chunk.get(
+            "source_type", "document"
         )
+
+        source_number = chunk.get("source_number")
+
+        chunk_id = f"doc_{document_id}_chunk_{chunk_index}"
 
         ids.append(chunk_id)
         documents.append(chunk_text)
 
-        metadatas.append({
+        metadata = {
             "document_id": int(document_id),
+            "user_id": int(user_id),
             "chunk_index": int(chunk_index),
-            "detected_language": str(detected_language)
-        })
+            "detected_language": str(detected_language),
+            "source_type": str(source_type)
+        }
 
-    # Convert embedding values into Python floats
+        # ChromaDB metadata cannot contain None values.
+        if source_number is not None:
+            metadata["source_number"] = int(source_number)
+
+        metadatas.append(metadata)
+
     embeddings = [
         [float(value) for value in embedding]
         for embedding in embeddings
     ]
 
-    # Insert or update vectors
     collection.upsert(
         ids=ids,
         embeddings=embeddings,
@@ -103,7 +100,7 @@ def store_document_embeddings(
         metadatas=metadatas
     )
 
-    # Remove outdated chunks if the document was re-chunked
+    # Remove outdated chunks if a document was reprocessed.
     existing = collection.get(
         where={"document_id": int(document_id)}
     )
@@ -127,15 +124,9 @@ def store_document_embeddings(
 # ==========================================
 
 def delete_document_embeddings(document_id: int):
-    """
-    Delete all vectors belonging to a document
-    from ChromaDB.
-    """
 
     collection.delete(
         where={"document_id": int(document_id)}
     )
 
-    print(
-        f"Deleted vectors for document ID: {document_id}"
-    )
+    print(f"Deleted vectors for document ID: {document_id}")

@@ -10,8 +10,15 @@ from PIL import Image
 from docx import Document
 from pptx import Presentation
 from langdetect import detect_langs, DetectorFactory
-DetectorFactory.seed = 0  #This makes language detection results more consistent.
-# Automatically use the OCR languages installed on this computer.
+
+
+DetectorFactory.seed = 0
+
+
+# ==========================================
+# OCR LANGUAGE CONFIGURATION
+# ==========================================
+
 def get_ocr_languages():
 
     available = pytesseract.get_languages(config="")
@@ -24,33 +31,112 @@ def get_ocr_languages():
     ]
 
     if not languages:
-        raise RuntimeError("No supported Tesseract language is installed.")
+        raise RuntimeError(
+            "No supported Tesseract language is installed."
+        )
 
     return "+".join(languages)
 
 
-# --------------------------------------------------
-# 1. PDF EXTRACTION
-# --------------------------------------------------
+# ==========================================
+# HELPER: COMBINE EXTRACTED SECTIONS
+# ==========================================
 
-def extract_pdf_text(pdf_path):
+def combine_sections(sections):
 
-    extracted_pages = []
+    return "\n\n".join(
+        section["text"]
+        for section in sections
+        if section["text"].strip()
+    ).strip()
+
+
+# ==========================================
+# HELPER: CONVERT OFFICE FILE TO PDF
+# ==========================================
+
+def convert_office_to_pdf(file_path, output_dir):
+
+    file_path = Path(file_path)
+    output_dir = Path(output_dir)
 
     try:
-        with fitz.open(pdf_path) as pdf_document:
 
-            for page_number, page in enumerate(pdf_document):
+        subprocess.run(
+            [
+                r"C:\Program Files\LibreOffice\program\soffice.exe",
+                "--headless",
+                "--convert-to",
+                "pdf",
+                "--outdir",
+                str(output_dir),
+                str(file_path)
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=120
+        )
+
+        pdf_path = output_dir / f"{file_path.stem}.pdf"
+
+        if not pdf_path.exists():
+
+            raise RuntimeError(
+                "LibreOffice did not create the converted PDF."
+            )
+
+        return pdf_path
+
+    except FileNotFoundError as error:
+
+        raise RuntimeError(
+            "LibreOffice is not installed or soffice is not in PATH."
+        ) from error
+
+    except subprocess.TimeoutExpired as error:
+
+        raise RuntimeError(
+            "LibreOffice conversion timed out."
+        ) from error
+
+    except Exception as error:
+
+        print("Office to PDF conversion error:", error)
+        raise
+
+
+# ==========================================
+# 1. PDF EXTRACTION
+# ==========================================
+
+def extract_pdf_sections(pdf_path):
+
+    extracted_sections = []
+
+    try:
+
+        with pymupdf.open(pdf_path) as pdf_document:
+
+            for page_number, page in enumerate(
+                pdf_document,
+                start=1
+            ):
 
                 page_text = page.get_text("text").strip()
 
                 # Use OCR if the page has little selectable text
                 if len(page_text) < 30:
 
-                    print(f"Using OCR for PDF page {page_number + 1}")
+                    print(
+                        f"Using OCR for PDF page {page_number}"
+                    )
 
                     pix = page.get_pixmap(
-                        matrix=fitz.Matrix(300 / 72, 300 / 72),
+                        matrix=pymupdf.Matrix(
+                            300 / 72,
+                            300 / 72
+                        ),
                         alpha=False
                     )
 
@@ -64,69 +150,97 @@ def extract_pdf_text(pdf_path):
                     ).strip()
 
                 else:
+
                     print(
-                        f"Normal extraction for PDF page {page_number + 1}"
+                        f"Normal extraction for PDF page {page_number}"
                     )
 
-                extracted_pages.append(page_text)
+                if page_text:
 
-        return "\n\n".join(extracted_pages).strip()
+                    extracted_sections.append({
+                        "source_type": "page",
+                        "source_number": page_number,
+                        "text": page_text
+                    })
+
+        return extracted_sections
 
     except Exception as error:
+
         print("PDF extraction error:", error)
         raise
 
 
-# --------------------------------------------------
-# 2. DOCX EXTRACTION
-# --------------------------------------------------
+def extract_pdf_text(pdf_path):
 
-def extract_docx_text(docx_path):
+    sections = extract_pdf_sections(pdf_path)
+
+    return combine_sections(sections)
+
+
+# ==========================================
+# 2. DOCX EXTRACTION WITH PAGE NUMBERS
+# ==========================================
+
+def extract_docx_sections(docx_path):
 
     try:
-        document = Document(docx_path)
 
-        extracted_text = []
+        docx_path = Path(docx_path)
 
-        # Extract paragraphs
-        for paragraph in document.paragraphs:
+        print("\nConverting DOCX to PDF for page-wise extraction...")
 
-            text = paragraph.text.strip()
+        with tempfile.TemporaryDirectory() as temp_dir:
 
-            if text:
-                extracted_text.append(text)
+            output_dir = Path(temp_dir)
 
-        # Extract tables
-        for table in document.tables:
+            # Convert DOCX to PDF using LibreOffice
+            pdf_path = convert_office_to_pdf(
+                docx_path,
+                output_dir
+            )
 
-            for row in table.rows:
+            print("DOCX converted successfully.")
 
-                row_text = [
-                    cell.text.strip()
-                    for cell in row.cells
-                ]
+            # Extract each PDF page separately
+            extracted_sections = extract_pdf_sections(pdf_path)
 
-                extracted_text.append(" | ".join(row_text))
+            print(
+                f"DOCX extraction completed. "
+                f"Pages extracted: {len(extracted_sections)}"
+            )
 
-        return "\n\n".join(extracted_text).strip()
+            return extracted_sections
 
     except Exception as error:
+
         print("DOCX extraction error:", error)
         raise
 
 
-# --------------------------------------------------
-# 3. PPTX EXTRACTION
-# --------------------------------------------------
+def extract_docx_text(docx_path):
 
-def extract_pptx_text(pptx_path):
+    return combine_sections(
+        extract_docx_sections(docx_path)
+    )
+
+
+# ==========================================
+# 3. PPTX EXTRACTION
+# ==========================================
+
+def extract_pptx_sections(pptx_path):
 
     try:
+
         presentation = Presentation(pptx_path)
 
-        extracted_slides = []
+        extracted_sections = []
 
-        for slide_number, slide in enumerate(presentation.slides):
+        for slide_number, slide in enumerate(
+            presentation.slides,
+            start=1
+        ):
 
             slide_text = []
 
@@ -150,171 +264,240 @@ def extract_pptx_text(pptx_path):
                             for cell in row.cells
                         ]
 
-                        slide_text.append(" | ".join(row_text))
+                        slide_text.append(
+                            " | ".join(row_text)
+                        )
 
             if slide_text:
 
-                extracted_slides.append(
-                    f"Slide {slide_number + 1}\n"
-                    + "\n".join(slide_text)
-                )
+                extracted_sections.append({
+                    "source_type": "slide",
+                    "source_number": slide_number,
+                    "text": "\n\n".join(slide_text)
+                })
 
-        return "\n\n".join(extracted_slides).strip()
+        return extracted_sections
 
     except Exception as error:
+
         print("PPTX extraction error:", error)
         raise
 
 
-# --------------------------------------------------
-# 4. TXT EXTRACTION
-# --------------------------------------------------
+def extract_pptx_text(pptx_path):
 
-def extract_txt_text(txt_path):
+    return combine_sections(
+        extract_pptx_sections(pptx_path)
+    )
+
+
+# ==========================================
+# 4. TXT EXTRACTION
+# ==========================================
+
+def extract_txt_sections(txt_path):
 
     try:
-        encodings = ["utf-8-sig", "utf-16", "cp1252"]
+
+        encodings = [
+            "utf-8-sig",
+            "utf-16",
+            "cp1252"
+        ]
+
+        extracted_text = None
 
         for encoding in encodings:
 
             try:
+
                 with open(
                     txt_path,
                     "r",
                     encoding=encoding
                 ) as file:
 
-                    return file.read().strip()
+                    extracted_text = file.read().strip()
+
+                break
 
             except UnicodeError:
                 continue
 
         # Final fallback
-        with open(
-            txt_path,
-            "r",
-            encoding="utf-8",
-            errors="replace"
-        ) as file:
+        if extracted_text is None:
 
-            return file.read().strip()
+            with open(
+                txt_path,
+                "r",
+                encoding="utf-8",
+                errors="replace"
+            ) as file:
+
+                extracted_text = file.read().strip()
+
+        if not extracted_text:
+            return []
+
+        return [{
+            "source_type": "document",
+            "source_number": None,
+            "text": extracted_text
+        }]
 
     except Exception as error:
+
         print("TXT extraction error:", error)
         raise
 
 
-# --------------------------------------------------
-# 5. IMAGE EXTRACTION
-# --------------------------------------------------
+def extract_txt_text(txt_path):
 
-def extract_image_text(image_path):
+    return combine_sections(
+        extract_txt_sections(txt_path)
+    )
+
+
+# ==========================================
+# 5. IMAGE EXTRACTION
+# ==========================================
+
+def extract_image_sections(image_path):
 
     try:
+
         image = Image.open(image_path)
 
-        text = pytesseract.image_to_string(
+        extracted_text = pytesseract.image_to_string(
             image,
             lang=get_ocr_languages()
-        )
+        ).strip()
 
-        return text.strip()
+        if not extracted_text:
+            return []
+
+        return [{
+            "source_type": "document",
+            "source_number": None,
+            "text": extracted_text
+        }]
 
     except Exception as error:
+
         print("Image extraction error:", error)
         raise
 
 
-# --------------------------------------------------
-# 6. LEGACY DOC AND PPT EXTRACTION
-# --------------------------------------------------
+def extract_image_text(image_path):
 
-def extract_legacy_text(file_path):
+    return combine_sections(
+        extract_image_sections(image_path)
+    )
+
+
+# ==========================================
+# 6. LEGACY DOC AND PPT EXTRACTION
+# ==========================================
+
+def extract_legacy_sections(file_path):
 
     try:
+
         file_path = Path(file_path)
 
-        # Create a temporary folder for converted PDF
         with tempfile.TemporaryDirectory() as temp_dir:
 
             output_dir = Path(temp_dir)
 
-            # Convert DOC or PPT to PDF using LibreOffice
-            subprocess.run(
-                [
-                    "soffice",
-                    "--headless",
-                    "--convert-to",
-                    "pdf",
-                    "--outdir",
-                    str(output_dir),
-                    str(file_path)
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=120
+            # Convert DOC or PPT to PDF
+            pdf_path = convert_office_to_pdf(
+                file_path,
+                output_dir
             )
 
-            pdf_path = output_dir / f"{file_path.stem}.pdf"
-
-            if not pdf_path.exists():
-                raise RuntimeError(
-                    "LibreOffice did not create the converted PDF."
-                )
-
-            # Extract text from the converted PDF
-            return extract_pdf_text(pdf_path)
-
-    except FileNotFoundError as error:
-        raise RuntimeError(
-            "LibreOffice is not installed or soffice is not in PATH."
-        ) from error
+            return extract_pdf_sections(pdf_path)
 
     except Exception as error:
+
         print("Legacy document extraction error:", error)
         raise
 
 
-# --------------------------------------------------
-# 7. MAIN DOCUMENT EXTRACTION FUNCTION
-# --------------------------------------------------
+def extract_legacy_text(file_path):
 
-def extract_document_text(file_path):
+    return combine_sections(
+        extract_legacy_sections(file_path)
+    )
+
+
+# ==========================================
+# 7. MAIN STRUCTURED EXTRACTION FUNCTION
+# ==========================================
+
+def extract_document_content(file_path):
 
     file_path = Path(file_path)
 
     extension = file_path.suffix.lower()
 
     if extension == ".pdf":
-        return extract_pdf_text(file_path)
+
+        sections = extract_pdf_sections(file_path)
 
     elif extension == ".docx":
-        return extract_docx_text(file_path)
+
+        sections = extract_docx_sections(file_path)
 
     elif extension == ".pptx":
-        return extract_pptx_text(file_path)
+
+        sections = extract_pptx_sections(file_path)
 
     elif extension == ".txt":
-        return extract_txt_text(file_path)
+
+        sections = extract_txt_sections(file_path)
 
     elif extension in [".jpg", ".jpeg", ".png"]:
-        return extract_image_text(file_path)
+
+        sections = extract_image_sections(file_path)
 
     elif extension in [".doc", ".ppt"]:
-        return extract_legacy_text(file_path)
+
+        sections = extract_legacy_sections(file_path)
 
     else:
+
         raise ValueError(
             f"Unsupported file format: {extension}"
         )
 
+    return {
+        "text": combine_sections(sections),
+        "sections": sections
+    }
+
+
+# ==========================================
+# 8. BACKWARD-COMPATIBLE EXTRACTION FUNCTION
+# ==========================================
+
+def extract_document_text(file_path):
+
+    content = extract_document_content(file_path)
+
+    return content["text"]
+
+
+# ==========================================
+# 9. DOCUMENT LANGUAGE DETECTION
+# ==========================================
 
 def detect_document_language(text):
+
     if not text or len(text.strip()) < 20:
         return "unknown"
 
     try:
+
         languages = detect_langs(text)
 
         if languages:
@@ -323,4 +506,5 @@ def detect_document_language(text):
         return "unknown"
 
     except Exception:
+
         return "unknown"

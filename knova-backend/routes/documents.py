@@ -1,5 +1,8 @@
 
-# Document upload, listing, download, preview and delete APIs
+# ==========================================
+# DOCUMENT UPLOAD, LISTING, DOWNLOAD,
+# PREVIEW, DELETE AND QUESTION-ANSWERING APIs
+# ==========================================
 
 import uuid
 import mimetypes
@@ -19,12 +22,13 @@ from fastapi import (
 )
 
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 
 from database import get_db_connection
 from security.dependencies import get_current_user
 
 from services.document_extraction import (
-    extract_document_text,
+    extract_document_content,
     detect_document_language
 )
 
@@ -38,20 +42,24 @@ from services.vector_store import (
     delete_document_embeddings
 )
 
+from services.retrieval_service import retrieve_relevant_chunks
+from services.llm_service import generate_answer
+
+
+# ==========================================
+# ROUTER CONFIGURATION
+# ==========================================
 
 router = APIRouter(
     prefix="/documents",
     tags=["Documents"]
 )
 
-
 BASE_DIR = Path(__file__).resolve().parent.parent
 UPLOAD_DIR = BASE_DIR / "uploads"
 
-# Folder for converted PDF previews
 PREVIEW_CACHE_DIR = BASE_DIR / "preview_cache"
 PREVIEW_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-
 
 ALLOWED_EXTENSIONS = {
     ".pdf", ".doc", ".docx",
@@ -60,6 +68,14 @@ ALLOWED_EXTENSIONS = {
 }
 
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
+
+
+# ==========================================
+# QUESTION-ANSWERING REQUEST MODEL
+# ==========================================
+
+class AskQuestionRequest(BaseModel):
+    question: str
 
 
 # ==========================================
@@ -104,6 +120,7 @@ def upload_document(
     document_saved = False
 
     try:
+
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
         # Save physical file
@@ -167,14 +184,23 @@ def upload_document(
 
     extracted_text = None
     cleaned_text = None
+
+    source_sections = []
+
     extraction_status = "pending"
     error_message = None
     detected_language = "unknown"
 
     try:
 
-        # Extract document text
-        extracted_text = extract_document_text(file_path)
+        # Extract document content
+        extraction_result = extract_document_content(file_path)
+
+        # Get page-wise or slide-wise sections
+        source_sections = extraction_result["sections"]
+
+        # Get complete extracted document text
+        extracted_text = extraction_result["text"]
 
         if extracted_text and extracted_text.strip():
 
@@ -185,12 +211,13 @@ def upload_document(
                 extracted_text
             )
 
-            # Clean extracted text
+            # Clean complete extracted text
             cleaned_text = clean_extracted_text(
                 extracted_text
             )
 
         else:
+
             extraction_status = "empty"
 
     except Exception as error:
@@ -277,8 +304,11 @@ def upload_document(
     ):
 
         try:
+
+            # Create chunks while preserving page/slide information
             chunks_created = create_document_chunks(
-                document[0]
+                document_id=document[0],
+                source_sections=source_sections
             )
 
             chunking_status = "completed"
@@ -313,7 +343,7 @@ def upload_document(
 
         try:
 
-            # Fetch chunks from PostgreSQL
+            # Fetch chunks and source information from PostgreSQL
             chunk_conn = get_db_connection()
             chunk_cursor = chunk_conn.cursor()
 
@@ -322,7 +352,9 @@ def upload_document(
                 SELECT
                     chunk_index,
                     chunk_text,
-                    detected_language
+                    detected_language,
+                    source_type,
+                    source_number
                 FROM document_chunks
                 WHERE document_id = %s
                 ORDER BY chunk_index
@@ -337,7 +369,9 @@ def upload_document(
                 {
                     "chunk_index": row[0],
                     "chunk_text": row[1],
-                    "detected_language": row[2] or "unknown"
+                    "detected_language": row[2] or "unknown",
+                    "source_type": row[3] or "document",
+                    "source_number": row[4]
                 }
                 for row in chunk_rows
             ]
@@ -355,9 +389,10 @@ def upload_document(
                     chunk_texts
                 )
 
-                # Store vectors in ChromaDB
+                # Store vectors with user and source information
                 embeddings_stored = store_document_embeddings(
                     document_id=document[0],
+                    user_id=current_user["id"],
                     chunks=chunks,
                     embeddings=embeddings
                 )
@@ -466,12 +501,225 @@ def get_my_documents(
         }
 
     finally:
+
         cursor.close()
         conn.close()
 
 
 # ==========================================
-# 8. DOWNLOAD DOCUMENT
+# 8. ASK QUESTION ABOUT USER'S DOCUMENTS
+# ==========================================
+
+@router.post("/ask")
+def ask_question(
+    request: AskQuestionRequest,
+    current_user: dict = Depends(get_current_user)
+):
+
+    question = request.question.strip()
+
+    if not question:
+
+        raise HTTPException(
+            status_code=400,
+            detail="Question cannot be empty."
+        )
+
+    user_id = int(current_user["id"])
+
+    # ==========================================
+    # STEP 1: RETRIEVE RELEVANT CHUNKS
+    # ==========================================
+
+    try:
+
+        retrieved_chunks = retrieve_relevant_chunks(
+            question=question,
+            user_id=user_id,
+            top_k=5
+        )
+
+    except ValueError as error:
+
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+
+    except Exception as error:
+
+        print("Document retrieval failed:", error)
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to search your documents."
+        )
+
+    # ==========================================
+    # STEP 2: CHECK RETRIEVAL RESULTS
+    # ==========================================
+
+    if not retrieved_chunks:
+
+        return {
+            "question": question,
+            "answer": "The answer was not found in your uploaded documents.",
+            "sources": [],
+            "retrieved_chunks": 0
+        }
+
+    # ==========================================
+    # STEP 3: GENERATE ANSWER USING QWEN
+    # ==========================================
+
+    try:
+
+        answer = generate_answer(
+            question=question,
+            retrieved_chunks=retrieved_chunks
+        )
+
+    except Exception as error:
+
+        print("Answer generation failed:", error)
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to generate an answer. Please try again."
+        )
+
+    # ==========================================
+    # STEP 4: GET DOCUMENT DETAILS
+    # ==========================================
+
+    document_ids = list({
+        int(chunk["document_id"])
+        for chunk in retrieved_chunks
+    })
+
+    conn = None
+    cursor = None
+
+    try:
+
+        conn = get_db_connection()
+        cursor = conn.cursor()
+
+        placeholders = ", ".join(
+            ["%s"] * len(document_ids)
+        )
+
+        cursor.execute(
+            f"""
+            SELECT
+                id,
+                title,
+                original_filename
+            FROM documents
+            WHERE user_id = %s
+            AND id IN ({placeholders})
+            """,
+            (user_id, *document_ids)
+        )
+
+        document_rows = cursor.fetchall()
+
+        document_details = {
+            row[0]: {
+                "title": row[1],
+                "original_filename": row[2]
+            }
+            for row in document_rows
+        }
+
+    except Exception as error:
+
+        print("Could not fetch source document details:", error)
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to fetch source document details."
+        )
+
+    finally:
+
+        if cursor:
+            cursor.close()
+
+        if conn:
+            conn.close()
+
+    # ==========================================
+    # STEP 5: PREPARE SOURCE REFERENCES
+    # ==========================================
+
+    sources = []
+    seen_sources = set()
+
+    for chunk in retrieved_chunks:
+
+        document_id = int(chunk["document_id"])
+
+        # Only include documents belonging to this user
+        if document_id not in document_details:
+            continue
+
+        source_type = chunk.get("source_type", "document")
+        source_number = chunk.get("source_number")
+
+        source_key = (
+            document_id,
+            source_type,
+            source_number
+        )
+
+        # Avoid duplicate source references
+        if source_key in seen_sources:
+            continue
+
+        seen_sources.add(source_key)
+
+        document_info = document_details[document_id]
+
+        if source_number is not None:
+
+            if source_type == "page":
+                source_label = f"Page {source_number}"
+
+            elif source_type == "slide":
+                source_label = f"Slide {source_number}"
+
+            else:
+                source_label = f"Section {source_number}"
+
+        else:
+
+            source_label = "Document"
+
+        sources.append({
+            "document_id": document_id,
+            "document_title": document_info["title"],
+            "original_filename": document_info["original_filename"],
+            "source_type": source_type,
+            "source_number": source_number,
+            "source_label": source_label,
+            "similarity": chunk.get("similarity")
+        })
+
+    # ==========================================
+    # STEP 6: RETURN ANSWER AND SOURCES
+    # ==========================================
+
+    return {
+        "question": question,
+        "answer": answer,
+        "sources": sources,
+        "retrieved_chunks": len(retrieved_chunks)
+    }
+
+
+# ==========================================
+# 9. DOWNLOAD DOCUMENT
 # ==========================================
 
 @router.get("/{document_id}/download")
@@ -497,6 +745,7 @@ def download_document(
         document = cursor.fetchone()
 
         if document is None:
+
             raise HTTPException(
                 status_code=404,
                 detail="Document not found"
@@ -506,6 +755,7 @@ def download_document(
         file_path = Path(document[1])
 
         if not file_path.is_file():
+
             raise HTTPException(
                 status_code=404,
                 detail="Physical document file not found"
@@ -525,12 +775,13 @@ def download_document(
         )
 
     finally:
+
         cursor.close()
         conn.close()
 
 
 # ==========================================
-# 9. PREVIEW DOCUMENT WITH PDF CACHING
+# 10. PREVIEW DOCUMENT WITH PDF CACHING
 # ==========================================
 
 @router.get("/{document_id}/preview")
@@ -556,6 +807,7 @@ def preview_document(
         document = cursor.fetchone()
 
         if document is None:
+
             raise HTTPException(
                 status_code=404,
                 detail="Document not found"
@@ -564,6 +816,7 @@ def preview_document(
         file_path = Path(document[1])
 
     finally:
+
         cursor.close()
         conn.close()
 
@@ -574,12 +827,14 @@ def preview_document(
     extension = file_path.suffix.lower()
 
     if extension not in allowed_extensions:
+
         raise HTTPException(
             status_code=400,
             detail="Preview is not supported for this file type."
         )
 
     if not file_path.is_file():
+
         raise HTTPException(
             status_code=404,
             detail="Physical document file not found"
@@ -587,6 +842,7 @@ def preview_document(
 
     # PDF files do not require conversion
     if extension == ".pdf":
+
         return FileResponse(
             path=str(file_path),
             media_type="application/pdf",
@@ -601,7 +857,6 @@ def preview_document(
 
     file_stats = file_path.stat()
 
-    # Cache name changes if original file changes
     cache_filename = (
         f"{document_id}_{file_stats.st_mtime_ns}_"
         f"{file_stats.st_size}.pdf"
@@ -609,8 +864,8 @@ def preview_document(
 
     cached_pdf = PREVIEW_CACHE_DIR / cache_filename
 
-    # Reuse existing cached PDF
     if cached_pdf.is_file():
+
         return FileResponse(
             path=str(cached_pdf),
             media_type="application/pdf",
@@ -639,6 +894,7 @@ def preview_document(
                 break
 
     if not soffice:
+
         raise HTTPException(
             status_code=500,
             detail="LibreOffice is not installed or could not be found."
@@ -690,10 +946,9 @@ def preview_document(
                     detail="Could not convert document to PDF."
                 )
 
-            # Save converted PDF in cache
             generated_pdf.replace(cached_pdf)
 
-        # Remove older cache versions of this document
+        # Remove older cache versions
         for old_cache in PREVIEW_CACHE_DIR.glob(
             f"{document_id}_*.pdf"
         ):
@@ -735,7 +990,7 @@ def preview_document(
 
 
 # ==========================================
-# 10. DELETE DOCUMENT
+# 11. DELETE DOCUMENT
 # ==========================================
 
 @router.delete("/{document_id}")
@@ -761,6 +1016,7 @@ def delete_document(
         document = cursor.fetchone()
 
         if document is None:
+
             raise HTTPException(
                 status_code=404,
                 detail="Document not found"
@@ -810,6 +1066,7 @@ def delete_document(
                 cached_pdf.unlink()
 
             except OSError as error:
+
                 print(
                     "Could not delete cached preview:",
                     error

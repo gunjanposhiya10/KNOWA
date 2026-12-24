@@ -2,26 +2,37 @@
 from sentence_transformers import SentenceTransformer
 from transformers import AutoTokenizer
 
-# BGE-M3 model name
+# ==========================================
+# BGE-M3 CONFIGURATION
+# ==========================================
+
 MODEL_NAME = "BAAI/bge-m3"
-
-# Load model only once
-model = SentenceTransformer(MODEL_NAME)
-
-# Load tokenizer
-tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
-
-# Maximum token limit
 MAX_TOKEN_LENGTH = 8192
 
+# ==========================================
+# LOAD MODEL AND TOKENIZER ONLY ONCE
+# ==========================================
+
+print("Loading BGE-M3 model...")
+
+model = SentenceTransformer(MODEL_NAME)
+
+print("Loading BGE-M3 tokenizer...")
+
+tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
+
+print("BGE-M3 model and tokenizer loaded successfully.")
+
+
+# ==========================================
+# GENERATE EMBEDDINGS
+# ==========================================
 
 def generate_embeddings(texts: list[str]):
 
     """
-    Generate embeddings for text chunks.
-
-    Each chunk is converted into a 1024-dimensional vector.
-    Checks token count before generating embeddings.
+    Generate normalized 1024-dimensional embeddings
+    for the given text chunks.
     """
 
     if not texts:
@@ -42,10 +53,11 @@ def generate_embeddings(texts: list[str]):
 
         if token_count > MAX_TOKEN_LENGTH:
             raise ValueError(
-                f"Chunk {index + 1} exceeds BGE-M3 token limit!"
+                f"Chunk {index + 1} exceeds "
+                f"BGE-M3 token limit!"
             )
 
-    # Generate embeddings
+    # Generate embeddings using the already-loaded model
     embeddings = model.encode(
         texts,
         normalize_embeddings=True,

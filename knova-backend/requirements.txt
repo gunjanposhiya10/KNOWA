@@ -9,11 +9,16 @@ PyJWT
 python-multipart
 
 # PDF extraction and OCR
-
 PyMuPDF
 pytesseract
 Pillow
 python-docx
 python-pptx
-
 langdetect
+
+# RAG, Embeddings and Vector Database
+chromadb
+sentence-transformers
+
+# LLM
+groq
