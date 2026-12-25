@@ -9,6 +9,8 @@ import mimetypes
 import subprocess
 import tempfile
 import shutil
+import hashlib
+import time
 
 from pathlib import Path
 
@@ -23,6 +25,8 @@ from fastapi import (
 
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+
+from psycopg2.errors import UniqueViolation
 
 from database import get_db_connection
 from security.dependencies import get_current_user
@@ -56,6 +60,7 @@ router = APIRouter(
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+
 UPLOAD_DIR = BASE_DIR / "uploads"
 
 PREVIEW_CACHE_DIR = BASE_DIR / "preview_cache"
@@ -68,6 +73,19 @@ ALLOWED_EXTENSIONS = {
 }
 
 MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
+
+
+# ==========================================
+# PROCESSING TIME LOGGER
+# ==========================================
+
+def log_time(stage, start_time):
+
+    elapsed = time.perf_counter() - start_time
+
+    print(
+        f"[KNOWA TIME] {stage}: {elapsed:.2f} seconds"
+    )
 
 
 # ==========================================
@@ -89,6 +107,8 @@ def upload_document(
     current_user: dict = Depends(get_current_user)
 ):
 
+    total_start = time.perf_counter()
+
     original_filename = file.filename or "uploaded_file"
     extension = Path(original_filename).suffix.lower()
 
@@ -98,7 +118,15 @@ def upload_document(
             detail="Unsupported file format"
         )
 
+    # ==========================================
+    # READ FILE
+    # ==========================================
+
+    file_read_start = time.perf_counter()
+
     file_content = file.file.read()
+
+    log_time("File reading", file_read_start)
 
     if not file_content:
         raise HTTPException(
@@ -112,6 +140,16 @@ def upload_document(
             detail="File size exceeds 10 MB limit"
         )
 
+    # ==========================================
+    # GENERATE FILE HASH
+    # ==========================================
+
+    hash_start = time.perf_counter()
+
+    file_hash = hashlib.sha256(file_content).hexdigest()
+
+    log_time("SHA-256 hash generation", hash_start)
+
     stored_filename = f"{uuid.uuid4()}{extension}"
     file_path = UPLOAD_DIR / stored_filename
 
@@ -123,15 +161,43 @@ def upload_document(
 
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
-        # Save physical file
-        with open(file_path, "wb") as destination:
-            destination.write(file_content)
-
-        # Connect to PostgreSQL
         conn = get_db_connection()
         cursor = conn.cursor()
 
-        # Insert document information
+        # ======================================
+        # CHECK DUPLICATE DOCUMENT
+        # ======================================
+
+        cursor.execute(
+            """
+            SELECT id
+            FROM documents
+            WHERE user_id = %s
+            AND content_hash = %s
+            LIMIT 1
+            """,
+            (current_user["id"], file_hash)
+        )
+
+        existing_document = cursor.fetchone()
+
+        if existing_document:
+            raise HTTPException(
+                status_code=409,
+                detail="This document has already been uploaded."
+            )
+
+        # ======================================
+        # SAVE PHYSICAL FILE
+        # ======================================
+
+        with open(file_path, "wb") as destination:
+            destination.write(file_content)
+
+        # ======================================
+        # INSERT DOCUMENT INFORMATION
+        # ======================================
+
         cursor.execute(
             """
             INSERT INTO documents (
@@ -141,9 +207,10 @@ def upload_document(
                 stored_filename,
                 file_path,
                 file_type,
-                file_size
+                file_size,
+                content_hash
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id, title, original_filename,
                       file_type, file_size, uploaded_at
             """,
@@ -154,7 +221,8 @@ def upload_document(
                 stored_filename,
                 str(file_path),
                 extension.lstrip("."),
-                len(file_content)
+                len(file_content),
+                file_hash
             )
         )
 
@@ -163,6 +231,45 @@ def upload_document(
         conn.commit()
         document_saved = True
 
+    except UniqueViolation:
+
+        if conn:
+            conn.rollback()
+
+        if not document_saved and file_path.exists():
+            file_path.unlink()
+
+        if cursor:
+            cursor.close()
+
+        if conn:
+            conn.close()
+
+        file.file.close()
+
+        raise HTTPException(
+            status_code=409,
+            detail="This document has already been uploaded."
+        )
+
+    except HTTPException:
+
+        if conn:
+            conn.rollback()
+
+        if not document_saved and file_path.exists():
+            file_path.unlink()
+
+        if cursor:
+            cursor.close()
+
+        if conn:
+            conn.close()
+
+        file.file.close()
+
+        raise
+
     except Exception as error:
 
         if conn:
@@ -170,6 +277,14 @@ def upload_document(
 
         if not document_saved and file_path.exists():
             file_path.unlink()
+
+        if cursor:
+            cursor.close()
+
+        if conn:
+            conn.close()
+
+        file.file.close()
 
         print("Document upload error:", error)
 
@@ -191,30 +306,43 @@ def upload_document(
     error_message = None
     detected_language = "unknown"
 
+    extraction_start = time.perf_counter()
+
     try:
 
-        # Extract document content
         extraction_result = extract_document_content(file_path)
 
-        # Get page-wise or slide-wise sections
         source_sections = extraction_result["sections"]
 
-        # Get complete extracted document text
         extracted_text = extraction_result["text"]
 
         if extracted_text and extracted_text.strip():
 
             extraction_status = "completed"
 
-            # Detect document language
+            # ======================================
+            # LANGUAGE DETECTION
+            # ======================================
+
+            language_start = time.perf_counter()
+
             detected_language = detect_document_language(
                 extracted_text
             )
 
-            # Clean complete extracted text
+            log_time("Language detection", language_start)
+
+            # ======================================
+            # TEXT CLEANING
+            # ======================================
+
+            cleaning_start = time.perf_counter()
+
             cleaned_text = clean_extracted_text(
                 extracted_text
             )
+
+            log_time("Text cleaning", cleaning_start)
 
         else:
 
@@ -228,6 +356,8 @@ def upload_document(
         error_message = str(error)
         detected_language = "unknown"
 
+    log_time("Document extraction stage", extraction_start)
+
     # ==========================================
     # 3. SAVE EXTRACTION AND CLEANED TEXT
     # ==========================================
@@ -239,6 +369,8 @@ def upload_document(
 
     embeddings_stored = 0
     embedding_status = "not_started"
+
+    extraction_save_start = time.perf_counter()
 
     try:
 
@@ -293,6 +425,8 @@ def upload_document(
 
         file.file.close()
 
+    log_time("PostgreSQL extraction save", extraction_save_start)
+
     # ==========================================
     # 4. AUTOMATIC DOCUMENT CHUNKING
     # ==========================================
@@ -303,9 +437,10 @@ def upload_document(
         and cleaned_text
     ):
 
+        chunking_start = time.perf_counter()
+
         try:
 
-            # Create chunks while preserving page/slide information
             chunks_created = create_document_chunks(
                 document_id=document[0],
                 source_sections=source_sections
@@ -323,6 +458,8 @@ def upload_document(
             print("Document chunking failed:", error)
 
             chunking_status = "failed"
+
+        log_time("Document chunking and PostgreSQL storage", chunking_start)
 
     elif extraction_saved:
 
@@ -343,7 +480,12 @@ def upload_document(
 
         try:
 
-            # Fetch chunks and source information from PostgreSQL
+            # ======================================
+            # FETCH CHUNKS FROM POSTGRESQL
+            # ======================================
+
+            fetch_start = time.perf_counter()
+
             chunk_conn = get_db_connection()
             chunk_cursor = chunk_conn.cursor()
 
@@ -364,7 +506,6 @@ def upload_document(
 
             chunk_rows = chunk_cursor.fetchall()
 
-            # Convert database rows into dictionaries
             chunks = [
                 {
                     "chunk_index": row[0],
@@ -376,26 +517,41 @@ def upload_document(
                 for row in chunk_rows
             ]
 
+            log_time("PostgreSQL chunk fetching", fetch_start)
+
             if chunks:
 
-                # Extract chunk text
                 chunk_texts = [
                     chunk["chunk_text"]
                     for chunk in chunks
                 ]
 
-                # Generate BGE-M3 embeddings
+                # ======================================
+                # GENERATE E5 EMBEDDINGS
+                # ======================================
+
+                embedding_start = time.perf_counter()
+
                 embeddings = generate_embeddings(
                     chunk_texts
                 )
 
-                # Store vectors with user and source information
+                log_time("E5 embedding generation", embedding_start)
+
+                # ======================================
+                # STORE VECTORS IN CHROMADB
+                # ======================================
+
+                storage_start = time.perf_counter()
+
                 embeddings_stored = store_document_embeddings(
                     document_id=document[0],
                     user_id=current_user["id"],
                     chunks=chunks,
                     embeddings=embeddings
                 )
+
+                log_time("ChromaDB vector storage", storage_start)
 
                 embedding_status = "completed"
 
@@ -426,7 +582,13 @@ def upload_document(
                 chunk_conn.close()
 
     # ==========================================
-    # 6. UPLOAD RESPONSE
+    # 6. TOTAL PROCESSING TIME
+    # ==========================================
+
+    log_time("TOTAL DOCUMENT PROCESSING", total_start)
+
+    # ==========================================
+    # 7. UPLOAD RESPONSE
     # ==========================================
 
     return {
@@ -453,7 +615,7 @@ def upload_document(
 
 
 # ==========================================
-# 7. GET LOGGED-IN USER'S DOCUMENTS
+# 8. GET LOGGED-IN USER'S DOCUMENTS
 # ==========================================
 
 @router.get("")
@@ -507,7 +669,7 @@ def get_my_documents(
 
 
 # ==========================================
-# 8. ASK QUESTION ABOUT USER'S DOCUMENTS
+# 9. ASK QUESTION ABOUT USER'S DOCUMENTS
 # ==========================================
 
 @router.post("/ask")
@@ -660,7 +822,6 @@ def ask_question(
 
         document_id = int(chunk["document_id"])
 
-        # Only include documents belonging to this user
         if document_id not in document_details:
             continue
 
@@ -673,7 +834,6 @@ def ask_question(
             source_number
         )
 
-        # Avoid duplicate source references
         if source_key in seen_sources:
             continue
 
@@ -719,7 +879,7 @@ def ask_question(
 
 
 # ==========================================
-# 9. DOWNLOAD DOCUMENT
+# 10. DOWNLOAD DOCUMENT
 # ==========================================
 
 @router.get("/{document_id}/download")
@@ -781,7 +941,7 @@ def download_document(
 
 
 # ==========================================
-# 10. PREVIEW DOCUMENT WITH PDF CACHING
+# 11. PREVIEW DOCUMENT WITH PDF CACHING
 # ==========================================
 
 @router.get("/{document_id}/preview")
@@ -840,7 +1000,10 @@ def preview_document(
             detail="Physical document file not found"
         )
 
-    # PDF files do not require conversion
+    # ==========================================
+    # PDF FILES DO NOT REQUIRE CONVERSION
+    # ==========================================
+
     if extension == ".pdf":
 
         return FileResponse(
@@ -990,7 +1153,7 @@ def preview_document(
 
 
 # ==========================================
-# 11. DELETE DOCUMENT
+# 12. DELETE DOCUMENT
 # ==========================================
 
 @router.delete("/{document_id}")
@@ -1034,9 +1197,9 @@ def delete_document(
 
         conn.commit()
 
-        # ==========================================
+        # ======================================
         # DELETE VECTORS FROM CHROMADB
-        # ==========================================
+        # ======================================
 
         vector_cleanup_status = "completed"
 
@@ -1053,11 +1216,17 @@ def delete_document(
                 error
             )
 
-        # Delete original document
+        # ======================================
+        # DELETE ORIGINAL DOCUMENT
+        # ======================================
+
         if file_path.is_file():
             file_path.unlink()
 
-        # Delete cached preview PDFs
+        # ======================================
+        # DELETE CACHED PREVIEW PDFS
+        # ======================================
+
         for cached_pdf in PREVIEW_CACHE_DIR.glob(
             f"{document_id}_*.pdf"
         ):

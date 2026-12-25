@@ -19,7 +19,7 @@ async def lifespan(app: FastAPI):
     app.state.embedding_model = model
     app.state.embedding_tokenizer = tokenizer
 
-    print("\nBGE-M3 is ready!")
+    print("\nE5 (multilingual-e5-small) is ready!")
     print("\n========== KNOWA READY ==========\n")
 
     yield
